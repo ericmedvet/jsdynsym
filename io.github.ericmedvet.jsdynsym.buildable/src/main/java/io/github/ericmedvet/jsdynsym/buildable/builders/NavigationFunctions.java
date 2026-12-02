@@ -38,10 +38,13 @@ import io.github.ericmedvet.jviz.core.geometry.Semiline;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.Map.Entry;
 import java.util.Optional;
 import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 @Discoverable(prefixTemplate = "dynamicalSystem|dynSys|ds.environment|env|e.navigation|nav|n")
@@ -359,4 +362,66 @@ public class NavigationFunctions {
     Function<Point, Double> f = Point::y;
     return FormattedNamedFunction.from(f, format, name).compose(beforeF);
   }
+
+  @Cacheable
+  public static <X> NamedFunction<X, SortedMap<Double, Point>> trajectory(
+      @Param(value = "name", iS = "trajectory({nOfPoints})") String name,
+      @Param(value = "of", dNPM = "f.identity()") Function<X, Simulation.Outcome<SingleAgentTask.Step<double[], double[], State>>> beforeF,
+      @Param(value = "nOfPoints", dI = 0) int nOfPoints,
+      @Param(value = "normalized", dB = true) boolean normalized
+  ) {
+    Function<Simulation.Outcome<SingleAgentTask.Step<double[], double[], State>>, SortedMap<Double, Point>> f = o -> o
+        .snapshots()
+        .entrySet()
+        .stream()
+        .collect(
+            Collectors.toMap(
+                Entry::getKey,
+                e -> {
+                  if (normalized) {
+                    return new Point(
+                        e.getValue().state().robotPosition().x() / e.getValue()
+                            .state()
+                            .configuration()
+                            .arena()
+                            .xExtent(),
+                        e.getValue().state().robotPosition().y() / e.getValue()
+                            .state()
+                            .configuration()
+                            .arena()
+                            .yExtent()
+                    );
+                  }
+                  return e.getValue().state().robotPosition();
+                },
+                (p, _) -> p,
+                TreeMap::new
+            )
+        );
+    UnaryOperator<SortedMap<Double, Point>> decimator = m -> {
+      double dT = (m.lastKey() - m.firstKey()) / ((double) nOfPoints);
+      Map<Integer, Optional<Entry<Double, Point>>> oMap = m.entrySet()
+          .stream()
+          .collect(
+              Collectors.groupingBy(
+                  e -> (int) Math.round(e.getKey() / dT),
+                  Collectors.reducing((e1, _) -> e1)
+              )
+          );
+      return oMap.entrySet()
+          .stream()
+          .filter(e -> e.getValue().isPresent())
+          .map(e -> Map.entry(e.getKey(), e.getValue().orElseThrow().getValue()))
+          .collect(
+              Collectors.toMap(
+                  e -> e.getKey().doubleValue() * dT,
+                  Entry::getValue,
+                  (p, _) -> p,
+                  TreeMap::new
+              )
+          );
+    };
+    return NamedFunction.from(nOfPoints > 0 ? f.andThen(decimator) : f, name).compose(beforeF);
+  }
+
 }
